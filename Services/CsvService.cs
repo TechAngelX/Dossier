@@ -58,26 +58,104 @@ namespace Dossier.Services
             return columns;
         }
 
+        // In-tray column headers vary between exports ("Student No." / "Student Number" /
+        // "Applicant ID", etc.). Resolve each field fuzzily instead of requiring one exact spelling,
+        // so a differently-headed in-tray file still matches the report. Candidates are tried
+        // most-specific first, exact match before loose (punctuation/space-insensitive contains).
+        private static readonly string[] StudentNoHeaders =
+            { "Student No.", "Student No", "Student Number", "StudentNo", "Student ID", "StudentID",
+              "Applicant ID", "ApplicantID", "Applicant No", "Candidate No", "SRS Code", "ID" };
+        private static readonly string[] ReceivedOnHeaders =
+            { "Received on", "Received Date", "ReceivedDate", "Date Received", "Received", "ReceivedOn" };
+        private static readonly string[] NameHeaders =
+            { "Name", "Applicant Name", "Student Name", "Full Name" };
+
+        private static string Squash(string s) =>
+            new string((s ?? "").Where(ch => !char.IsWhiteSpace(ch) && ch != '.').ToArray()).ToLowerInvariant();
+
+        // Returns the actual header from 'headers' that best matches one of 'candidates', or null.
+        private static string? ResolveHeader(IReadOnlyCollection<string> headers, string[] candidates)
+        {
+            var clean = headers.Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Trim()).ToList();
+            foreach (var c in candidates)   // pass 1: exact (case-insensitive)
+            {
+                var hit = clean.FirstOrDefault(h => string.Equals(h, c, StringComparison.OrdinalIgnoreCase));
+                if (hit != null) return hit;
+            }
+            foreach (var c in candidates)   // pass 2: punctuation/space-insensitive contains
+            {
+                var cs = Squash(c);
+                var hit = clean.FirstOrDefault(h => Squash(h).Contains(cs));
+                if (hit != null) return hit;
+            }
+            return null;
+        }
+
+        // First-row headers of an in-tray file (either format) — used for diagnostics when a
+        // load produces blank student numbers.
+        public List<string> PeekInTrayHeaders(string filePath)
+        {
+            try
+            {
+                if (Path.GetExtension(filePath).ToLower() == ".xlsx")
+                {
+                    ExcelPackage.LicenseContext = LicenseContext.NonCommercial;
+                    using var package = new ExcelPackage(new FileInfo(filePath));
+                    var ws = package.Workbook.Worksheets[0];
+                    if (ws.Dimension == null) return new List<string>();
+                    return Enumerable.Range(1, ws.Dimension.Columns)
+                        .Select(c => ws.Cells[1, c].Text.Trim())
+                        .Where(h => !string.IsNullOrEmpty(h)).ToList();
+                }
+                var config = new CsvConfiguration(CultureInfo.InvariantCulture) { HeaderValidated = null, MissingFieldFound = null };
+                using var reader = new StringReader(File.ReadAllText(filePath));
+                using var csv = new CsvReader(reader, config);
+                csv.Read(); csv.ReadHeader();
+                return (csv.HeaderRecord ?? Array.Empty<string>()).Where(h => !string.IsNullOrWhiteSpace(h)).ToList();
+            }
+            catch { return new List<string>(); }
+        }
+
         public List<InTrayRecord> LoadInTrayRecords(string filePath)
         {
             try
             {
                 var extension = Path.GetExtension(filePath).ToLower();
-                
+
                 if (extension == ".xlsx")
                 {
                     return LoadInTrayRecordsFromExcel(filePath);
                 }
-                
+
                 var config = new CsvConfiguration(CultureInfo.InvariantCulture)
                 {
                     HeaderValidated = null,
                     MissingFieldFound = null
                 };
-                
+
                 using var reader = new StringReader(File.ReadAllText(filePath));
                 using var csv = new CsvReader(reader, config);
-                return csv.GetRecords<InTrayRecord>().ToList();
+                csv.Read();
+                csv.ReadHeader();
+                var headers = (csv.HeaderRecord ?? Array.Empty<string>()).ToList();
+
+                string? snCol = ResolveHeader(headers, StudentNoHeaders);
+                string? rcCol = ResolveHeader(headers, ReceivedOnHeaders);
+                string? nmCol = ResolveHeader(headers, NameHeaders);
+
+                string Field(string? col) => col != null ? (csv.GetField(col)?.Trim() ?? "") : "";
+
+                var records = new List<InTrayRecord>();
+                while (csv.Read())
+                {
+                    records.Add(new InTrayRecord
+                    {
+                        ReceivedOn = Field(rcCol),
+                        StudentNo  = Field(snCol),
+                        Name       = Field(nmCol)
+                    });
+                }
+                return records;
             }
             catch (IOException ioEx)
             {
@@ -112,9 +190,14 @@ namespace Dossier.Services
                     }
                 }
 
-                string GetValue(int row, string headerName)
+                // Resolve each field's actual column header fuzzily (headers vary between exports).
+                string? snCol = ResolveHeader(headerMap.Keys, StudentNoHeaders);
+                string? rcCol = ResolveHeader(headerMap.Keys, ReceivedOnHeaders);
+                string? nmCol = ResolveHeader(headerMap.Keys, NameHeaders);
+
+                string GetValue(int row, string? headerName)
                 {
-                    if (headerMap.TryGetValue(headerName, out int colIndex))
+                    if (headerName != null && headerMap.TryGetValue(headerName, out int colIndex))
                     {
                         var cell = worksheet.Cells[row, colIndex];
                         return cell.Text?.Trim() ?? "";
@@ -126,9 +209,9 @@ namespace Dossier.Services
                 {
                     var record = new InTrayRecord
                     {
-                        ReceivedOn = GetValue(row, "Received on"),
-                        StudentNo = GetValue(row, "Student No."),
-                        Name = GetValue(row, "Name")
+                        ReceivedOn = GetValue(row, rcCol),
+                        StudentNo = GetValue(row, snCol),
+                        Name = GetValue(row, nmCol)
                     };
                     records.Add(record);
                 }

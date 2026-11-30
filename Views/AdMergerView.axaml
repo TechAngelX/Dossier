@@ -64,16 +64,24 @@
                 <Expander.Header>
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <TextBlock Text="+" FontSize="14" FontWeight="Bold" Foreground="#6366F1"/>
-                        <TextBlock Text="Optional Output Fields" FontSize="12" Foreground="#6366F1" FontWeight="SemiBold"/>
+                        <TextBlock Text="Options" FontSize="12" Foreground="#6366F1" FontWeight="SemiBold"/>
                     </StackPanel>
                 </Expander.Header>
-                <WrapPanel Margin="10,10,10,5" Orientation="Horizontal">
-                    <CheckBox x:Name="IncludeGenderCheckbox" Content="Gender" Margin="0,0,25,8" Foreground="#334155"/>
-                    <CheckBox x:Name="IncludeNationalityCheckbox" Content="Nationality" Margin="0,0,25,8" Foreground="#334155"/>
-                    <CheckBox x:Name="IncludeDOBCheckbox" Content="Date of Birth" Margin="0,0,25,8" Foreground="#334155"/>
-                    <CheckBox x:Name="IncludeEmailCheckbox" Content="Email" Margin="0,0,25,8" Foreground="#334155"/>
-                    <CheckBox x:Name="IncludePaidCheckbox" Content="Paid" Margin="0,0,25,8" Foreground="#334155"/>
-                </WrapPanel>
+                <StackPanel Margin="10,10,10,5" Spacing="6">
+                    <TextBlock Text="OPTIONAL OUTPUT FIELDS" FontSize="10" Foreground="#94A3B8" FontWeight="SemiBold"/>
+                    <WrapPanel Orientation="Horizontal">
+                        <CheckBox x:Name="IncludeGenderCheckbox" Content="Gender" Margin="0,0,25,8" Foreground="#334155"/>
+                        <CheckBox x:Name="IncludeNationalityCheckbox" Content="Nationality" Margin="0,0,25,8" Foreground="#334155"/>
+                        <CheckBox x:Name="IncludeDOBCheckbox" Content="Date of Birth" Margin="0,0,25,8" Foreground="#334155"/>
+                        <CheckBox x:Name="IncludeEmailCheckbox" Content="Email" Margin="0,0,25,8" Foreground="#334155"/>
+                        <CheckBox x:Name="IncludePaidCheckbox" Content="Paid" Margin="0,0,25,8" Foreground="#334155"/>
+                    </WrapPanel>
+                    <Border Height="1" Background="#E0E7FF" Margin="0,4"/>
+                    <TextBlock Text="PORTICO COMMON NOTES CO-CHECK" FontSize="10" Foreground="#94A3B8" FontWeight="SemiBold"/>
+                    <CheckBox x:Name="FastCoCheckCheckbox" Content="Fast mode — only visit Portico for ungraded (??) rows" Foreground="#334155"/>
+                    <TextBlock Text="Off = visit every matched student and cross-check against the yellow Common Notes box (slower, flags disagreements). On = only fill the rows the report couldn't grade."
+                               FontSize="10" Foreground="#94A3B8" TextWrapping="Wrap"/>
+                </StackPanel>
             </Expander>
 
             <Border Grid.Row="3" Classes="GlassCard" Padding="0" ClipToBounds="True">

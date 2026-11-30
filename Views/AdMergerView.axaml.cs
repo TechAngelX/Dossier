@@ -132,6 +132,7 @@ public partial class AdMergerView : UserControl
     private CheckBox _includeDOBCheckbox = null!;
     private CheckBox _includeEmailCheckbox = null!;
     private CheckBox _includePaidCheckbox = null!;
+    private CheckBox _fastCoCheckCheckbox = null!;
     private ListBox _processingList = null!;
     private TextBlock _statusLabel = null!;
     private TextBlock _footerStatus = null!;
@@ -189,6 +190,7 @@ public partial class AdMergerView : UserControl
         _includeDOBCheckbox    = this.FindControl<CheckBox>("IncludeDOBCheckbox")!;
         _includeEmailCheckbox  = this.FindControl<CheckBox>("IncludeEmailCheckbox")!;
         _includePaidCheckbox   = this.FindControl<CheckBox>("IncludePaidCheckbox")!;
+        _fastCoCheckCheckbox   = this.FindControl<CheckBox>("FastCoCheckCheckbox")!;
         _processingList        = this.FindControl<ListBox>("ProcessingList")!;
         _statusLabel           = this.FindControl<TextBlock>("StatusLabel")!;
         _footerStatus          = this.FindControl<TextBlock>("FooterStatus")!;
@@ -362,6 +364,7 @@ public partial class AdMergerView : UserControl
         var outputSettings = GetOutputSettings();
         var programmeName = _resolvedProgrammeName;
         var inTrayPath = _inTrayFilePath;
+        bool fastCoCheck = _fastCoCheckCheckbox.IsChecked == true;
         string? downloadedReportPath = null;
         PorticoAutomationService? porticoService = null;
         EventHandler<string>? porticoStatusHandler = null;
@@ -417,6 +420,11 @@ public partial class AdMergerView : UserControl
                         LogStatus($"First report Applicant ID: '{appRecords[0].ApplicantID}'");
                     if (inTrayRecords.Count > 0)
                         LogStatus($"First in-tray Student No: '{inTrayRecords[0].StudentNo}'");
+
+                    // When the in-tray student numbers come through blank, the file's number column
+                    // wasn't recognised — show its actual headers so the cause is obvious.
+                    if (inTrayRecords.Count > 0 && inTrayRecords.All(r => string.IsNullOrWhiteSpace(r.StudentNo)))
+                        LogStatus($"⚠ In-tray student numbers are all blank. In-tray headers found: {string.Join(" | ", _csvService.PeekInTrayHeaders(inTrayPath))}");
                 }
                 catch (Exception hx) { LogStatus($"Could not inspect report: {hx.Message}"); }
 
@@ -493,13 +501,19 @@ public partial class AdMergerView : UserControl
             // page, scrape the yellow COMMON NOTES box, and treat it as authoritative: fill blanks
             // and flag any disagreement with the bulk report. Runs on the async context (not inside
             // Task.Run) so Playwright calls stay single-threaded.
-            if (porticoService != null && porticoService.IsBrowserAlive && cocheck.Count > 0)
+            // Fast mode visits only rows the bulk report could not grade; full mode visits everyone
+            // and cross-checks even already-graded rows (flagging disagreements).
+            var scrapeList = fastCoCheck ? cocheck.Where(c => c.ReportClass == "??").ToList() : cocheck;
+
+            if (porticoService != null && porticoService.IsBrowserAlive && scrapeList.Count > 0)
             {
-                LogStatus($"Co-checking {cocheck.Count} record(s) against Portico Common Notes...");
+                LogStatus(fastCoCheck
+                    ? $"Fast co-check: visiting {scrapeList.Count} ungraded row(s) of {cocheck.Count}..."
+                    : $"Co-checking all {scrapeList.Count} record(s) against Portico Common Notes...");
                 _statusLabel.Text = "Co-checking Common Notes...";
 
                 int done = 0, recovered = 0, mismatches = 0, scrapedOk = 0;
-                foreach (var ci in cocheck)
+                foreach (var ci in scrapeList)
                 {
                     if (token.IsCancellationRequested) break;
                     if (!porticoService.IsBrowserAlive) { LogStatus("Browser unavailable — stopping co-check early."); break; }
@@ -537,7 +551,7 @@ public partial class AdMergerView : UserControl
                     await Dispatcher.UIThread.InvokeAsync(() => {
                         var item = ProcessingItems.FirstOrDefault(p => p.StudentNo == sn);
                         if (item != null) { item.UkGrade = grade; if (flagged) item.Status = "⚠️ Check notes"; }
-                        _footerStatus.Text = $"Co-check {done}/{cocheck.Count}";
+                        _footerStatus.Text = $"Co-check {done}/{scrapeList.Count}";
                     });
                 }
 

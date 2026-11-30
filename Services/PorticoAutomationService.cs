@@ -1,6 +1,7 @@
 // Services/PorticoAutomationService.cs
 
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 using Dossier.Configuration;
 using Dossier.Models;
@@ -185,8 +186,10 @@ public class PorticoAutomationService : IPorticoAutomationService
         }
 
         LogStatus("Clicking Search tab...");
-        var searchTab = _page.Locator("a").Filter(new() { HasText = "Search" }).First;
-        if (await searchTab.IsVisibleAsync()) 
+        // Exact "Search" only — a substring match also hits "Research Student Management" in the
+        // left nav (present on report/record pages), which would land us on the wrong page.
+        var searchTab = _page.Locator("a").Filter(new() { HasTextRegex = new Regex(@"\bSearch\b", RegexOptions.IgnoreCase) }).First;
+        if (await searchTab.IsVisibleAsync())
         {
             await searchTab.ClickAsync();
             await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
@@ -287,6 +290,32 @@ public class PorticoAutomationService : IPorticoAutomationService
             return '';
         }";
 
+    // Diagnostic dump used only when the scrape above finds nothing. Reports whether a
+    // "COMMON NOTES" anchor exists and, if so, the surrounding DOM (parent + first siblings)
+    // so the two text anchors in CommonNotesJs can be tuned against the real markup.
+    private const string CommonNotesDiagnosticJs = @"
+        () => {
+            const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+            const out = [];
+            const cands = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,th,td,div,span,legend,strong,b,label,p,a'));
+            let header = cands.find(e => norm(e.textContent).toUpperCase() === 'COMMON NOTES')
+                      || cands.find(e => norm(e.textContent).toUpperCase().includes('COMMON NOTES') && norm(e.textContent).length < 60);
+            if (!header) {
+                const labels = cands.map(e => norm(e.textContent)).filter(t => t.length > 0 && t.length < 40);
+                out.push('NO_ANCHOR. Short labels seen: ' + labels.slice(0, 40).join(' | '));
+                return out.join('\n').slice(0, 1800);
+            }
+            out.push('ANCHOR <' + header.tagName + '> class=' + (header.className || '(none)'));
+            const p = header.parentElement;
+            if (p) out.push('PARENT <' + p.tagName + '> class=' + (p.className || '(none)') + ' html=' + norm(p.outerHTML).slice(0, 700));
+            let sib = header.nextElementSibling, i = 0;
+            while (sib && i < 4) {
+                out.push('SIB' + i + ' <' + sib.tagName + '> class=' + (sib.className || '(none)') + ' text=""' + norm(sib.innerText || sib.textContent).slice(0, 140) + '""');
+                sib = sib.nextElementSibling; i++;
+            }
+            return out.join('\n').slice(0, 1800);
+        }";
+
     public async Task<string> ScrapeCommonNotesAsync(StudentRecord student)
     {
         if (_page == null) throw new InvalidOperationException("Service not initialised.");
@@ -307,7 +336,16 @@ public class PorticoAutomationService : IPorticoAutomationService
             note = note.Trim();
 
             if (string.IsNullOrWhiteSpace(note))
+            {
                 LogStatus($"[CommonNotes] No COMMON NOTES text found for {student.StudentNo}");
+                try
+                {
+                    string diag = await _page.EvaluateAsync<string>(CommonNotesDiagnosticJs) ?? "";
+                    if (!string.IsNullOrWhiteSpace(diag))
+                        LogStatus($"[CommonNotes][diag] {student.StudentNo}:\n{diag}");
+                }
+                catch { /* diagnostics are best-effort */ }
+            }
             else
                 LogStatus($"[CommonNotes] {student.StudentNo}: {(note.Length > 140 ? note.Substring(0, 140) + "…" : note)}");
 
