@@ -43,14 +43,37 @@ namespace Dossier.Services
         private readonly Regex _thresholdDenomRegex = new Regex(
             @"@[^0-9\n]{0,30}\d+(?:[.,]\d+)?/(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase);
 
+        // UK degree-awarding partners / transnational campuses whose grades are already on the
+        // UK percentage scale. Used both when scanning the equivalency note and (for the GPA
+        // fallback below) when scanning the institution name.
+        private static readonly string[] _ukPartnerKeywords = {
+            "liverpool", "nottingham", "ningbo",   // "ningbo" = Univ. of Nottingham Ningbo China (UNNC)
+            "coventry", "warwick", "loughborough",
+            "manchester", "birmingham", "sheffield", "leeds", "bristol", "exeter",
+            "southampton", "leicester", "cardiff", "edinburgh", "dundee", "aberdeen",
+            "strathclyde", "heriot-watt", "goldsmiths", "college london", "stirling",
+            "st andrews", "newcastle", "durham", "aston", "reading", "sussex",
+            "essex", "kent", "bath", "surrey", "york"
+        };
+
+        // True when the text names a UK partner institution. The negative lookbehind keeps
+        // "non-Liverpool" style comparisons from firing.
+        private static bool IndicatesUKPartner(string lowerText) =>
+            !string.IsNullOrWhiteSpace(lowerText) &&
+            _ukPartnerKeywords.Any(k => Regex.IsMatch(lowerText, @"(?<!non[-\s])\b" + Regex.Escape(k) + @"\b"));
+
         public GradeClassificationService(IEquivalencyService equivalencyService)
         {
             _equivalencyService = equivalencyService ?? throw new ArgumentNullException(nameof(equivalencyService));
         }
 
-        public string DetermineUKClassification(string overallGradeGPA, string equivalencyNote, string countryOfStudy, string qualificationName)
+        public string DetermineUKClassification(string overallGradeGPA, string equivalencyNote, string countryOfStudy, string qualificationName, string institutionName = "")
         {
-            if (string.IsNullOrWhiteSpace(equivalencyNote)) return "??";
+            // No equivalency note (e.g. the bulk department report left it blank) — fall back to
+            // classifying from the raw Overall grade/GPA plus country/institution context, rather
+            // than giving up with "??". The note remains authoritative whenever it is present.
+            if (string.IsNullOrWhiteSpace(equivalencyNote))
+                return ClassifyFromRawGpa(overallGradeGPA, countryOfStudy, institutionName, qualificationName);
 
             string cleanNote = equivalencyNote.Replace("__", " ").Replace("_", " ");
             string noteLower = cleanNote.ToLowerInvariant();
@@ -86,17 +109,7 @@ namespace Dossier.Services
             //    Negative lookbehind (?<!non[-\s]) prevents "non-Liverpool" etc. firing.
             //    Lancaster/Glasgow are excluded — they use a special point scale (step 4).
             bool noteStatesUKGrade = Regex.IsMatch(noteLower, @"\buk\s+grade\b");
-            var ukPartnerKeywords = new[] {
-                "liverpool", "nottingham", "ningbo",   // "ningbo" = Univ. of Nottingham Ningbo China (UNNC)
-                "coventry", "warwick", "loughborough",
-                "manchester", "birmingham", "sheffield", "leeds", "bristol", "exeter",
-                "southampton", "leicester", "cardiff", "edinburgh", "dundee", "aberdeen",
-                "strathclyde", "heriot-watt", "goldsmiths", "college london", "stirling",
-                "st andrews", "newcastle", "durham", "aston", "reading", "sussex",
-                "essex", "kent", "bath", "surrey", "york"
-            };
-            bool noteIndicatesUKPartner = ukPartnerKeywords.Any(k =>
-                Regex.IsMatch(noteLower, @"(?<!non[-\s])\b" + Regex.Escape(k) + @"\b"));
+            bool noteIndicatesUKPartner = IndicatesUKPartner(noteLower);
             if ((IsUK(countryOfStudy) || noteStatesUKGrade || noteIndicatesUKPartner) && !isLancasterGlasgow)
             {
                 double? ukGrade = ExtractStudentGradeFromNarrative(cleanNote);
@@ -207,6 +220,45 @@ namespace Dossier.Services
             }
 
             return "??";
+        }
+
+        // Best-effort classification when there is no equivalency note to work from, using only the
+        // raw "Overall grade/GPA" value plus country/institution context. Deliberately conservative:
+        // genuinely ambiguous inputs (e.g. a bare "Second Class", a value with no scale) return "??"
+        // so the Common Notes co-check can fill them in instead of guessing.
+        private string ClassifyFromRawGpa(string overallGradeGPA, string countryOfStudy, string institutionName, string qualificationName)
+        {
+            if (string.IsNullOrWhiteSpace(overallGradeGPA)) return "??";
+
+            string raw = overallGradeGPA.Replace("__", " ").Replace("_", " ").Trim();
+
+            // 1. Textual UK classes ("First Class", "Upper Second", "2:1", "Distinction"…).
+            //    A bare "Second Class" is intentionally left unresolved (ambiguous 2.1 vs 2.2).
+            string keyword = DetermineClassificationFromTextKeywords(raw);
+            if (keyword != "??") return keyword;
+
+            double? value = ExtractGradeValue(raw);
+            if (!value.HasValue) return "??";
+            double v = value.Value;
+
+            // 2. UK / Ireland institution or a UK degree-awarding partner → UK percentage scale.
+            bool uk = IsUK(countryOfStudy) || IndicatesUKPartner((institutionName ?? "").ToLowerInvariant());
+            if (uk && v >= 35)
+            {
+                if (v >= 70) return "1.0";
+                if (v >= 60) return "2.1";
+                if (v >= 50) return "2.2";
+                if (v >= 40) return "3.0";
+                return "Fail";
+            }
+
+            // 3. Country-specific equivalency rubric when we have one.
+            var equiv = _equivalencyService.GetEquivalency(countryOfStudy);
+            if (equiv != null) return ApplySmartEquivalency(v, equiv);
+
+            // 4. Last resort — normalise an unknown scale to /100 and apply standard thresholds
+            //    (mirrors the note-path fallback so blank-note and present-note rows agree).
+            return ApplyStandardThresholds(GuessScaleAndNormalize(v));
         }
 
         private double? ExtractGradeValue(string text)

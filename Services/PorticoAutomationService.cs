@@ -254,10 +254,78 @@ public class PorticoAutomationService : IPorticoAutomationService
         StudentProcessed?.Invoke(this, student);
     }
 
+    // JS run on the student's Overview page to extract the yellow "COMMON NOTES" box.
+    // Primary strategy: slice the rendered page text between the "COMMON NOTES" heading and the
+    // next stable landmark ("Edit Overview Note" / "Application History"). Fallback: walk the DOM
+    // forward from the heading element. Returns "" when nothing note-like is found.
+    private const string CommonNotesJs = @"
+        () => {
+            const norm = s => (s || '').replace(/ /g, ' ').replace(/[ \t]+/g, ' ').trim();
+            // --- Strategy 1: text slice between landmarks ---
+            const body = norm(document.body ? document.body.innerText : '');
+            const m = body.match(/COMMON NOTES\s*([\s\S]*?)\s*(?:EDIT OVERVIEW NOTE|APPLICATION HISTORY|APPLICATION DETAILS)/i);
+            if (m && norm(m[1]).length > 2) return m[1].trim();
+
+            // --- Strategy 2: DOM walk from the heading ---
+            const stop = /^(EDIT OVERVIEW NOTE|APPLICATION HISTORY|APPLICATION DETAILS)/i;
+            const cands = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,th,td,div,span,legend,strong,b,label,p,a'));
+            let header = cands.find(e => norm(e.textContent).toUpperCase() === 'COMMON NOTES')
+                      || cands.find(e => norm(e.textContent).toUpperCase().startsWith('COMMON NOTES') && norm(e.textContent).length < 40);
+            if (!header) return '';
+            let node = header, hops = 0;
+            while (node && hops < 8) {
+                let sib = node.nextElementSibling;
+                while (sib) {
+                    const t = norm(sib.innerText || sib.textContent);
+                    if (t && stop.test(t.toUpperCase())) return '';
+                    if (t && t.length > 10 && t.toUpperCase() !== 'COMMON NOTES')
+                        return (sib.innerText || sib.textContent).trim();
+                    sib = sib.nextElementSibling;
+                }
+                node = node.parentElement; hops++;
+            }
+            return '';
+        }";
+
+    public async Task<string> ScrapeCommonNotesAsync(StudentRecord student)
+    {
+        if (_page == null) throw new InvalidOperationException("Service not initialised.");
+
+        try
+        {
+            LogStatus($"[CommonNotes] Opening {student.StudentNo} (Prog: '{student.Programme}')");
+
+            // Always start from the search page — after a report download or a previous record
+            // the browser is elsewhere, and SearchForStudentAsync expects the search form.
+            await NavigateToUclSelectAsync();
+            await SearchForStudentAsync(student.StudentNo);
+            await ClickStudentLinkAsync(student);   // lands on the Overview tab
+            await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
+            await Task.Delay(400);
+
+            string note = await _page.EvaluateAsync<string>(CommonNotesJs) ?? "";
+            note = note.Trim();
+
+            if (string.IsNullOrWhiteSpace(note))
+                LogStatus($"[CommonNotes] No COMMON NOTES text found for {student.StudentNo}");
+            else
+                LogStatus($"[CommonNotes] {student.StudentNo}: {(note.Length > 140 ? note.Substring(0, 140) + "…" : note)}");
+
+            return note;
+        }
+        catch (Exception ex)
+        {
+            LogStatus($"[CommonNotes] FAILED {student.StudentNo}: {ex.Message}");
+            MarkBrowserDeadIfApplicable(ex);
+            try { await NavigateToUclSelectAsync(); } catch { }
+            return "";
+        }
+    }
+
     private async Task SearchForStudentAsync(string studentNo)
     {
         if (_page == null) return;
-        
+
         LogStatus($"Searching: {studentNo}");
 
         // Past-applicant mode: switch the "Year" dropdown to the target academic year

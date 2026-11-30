@@ -21,6 +21,10 @@ namespace Dossier.Models
         public string? EquivalencyNote { get; set; }
         public string? UKGrade { get; set; }
 
+        // Populated by the Portico "Common Notes" co-check: records when a grade was recovered
+        // from the Overview page, or flags a disagreement between the report and the scraped note.
+        public string? Comment { get; set; }
+
         // Optional fields (user-selectable via checkboxes)
         public string? Gender { get; set; }
         public string? Nationality { get; set; }

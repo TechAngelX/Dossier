@@ -289,6 +289,7 @@ namespace Dossier.Services
                                 "OverallGradeGPA" => record.OverallGradeGPA ?? "",
                                 "DegreeStatus" => record.DegreeStatus ?? "",
                                 "UKGrade" => record.UKGrade ?? "",
+                                "Comment" => record.Comment ?? "",
                                 // Optional fields
                                 "Gender" => record.Gender ?? "",
                                 "Nationality" => record.Nationality ?? "",

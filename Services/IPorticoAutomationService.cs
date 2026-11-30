@@ -25,6 +25,12 @@ public interface IPorticoAutomationService
     Task ProcessStudentRejectAsync(StudentRecord student);
     Task ProcessStudentMergeOverviewAsync(StudentRecord student, string downloadPath);
 
+    // Opens the student's Portico record and scrapes the yellow "COMMON NOTES" box on the
+    // Overview tab (the admissions equivalency assessment). Returns the note text, or ""
+    // when the student can't be opened or the box is empty. Never throws — recovers to the
+    // search page on failure so the caller can continue to the next student.
+    Task<string> ScrapeCommonNotesAsync(StudentRecord student);
+
     // PAT (Personal Tutor Allocations) flow.
     //   1. NavigateToPersonalTutorAllocationsAsync — open the page from the My Portico home (All Students).
     //   2. ApplyPatDepartmentAsync — set the Department (once per spreadsheet) and Apply New Criteria.

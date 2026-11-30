@@ -88,6 +88,19 @@ public class ProcessingItem : INotifyPropertyChanged
     protected void OnPropertyChanged(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
+// Pairs a built OutputRecord with the data the Portico Common Notes co-check needs to
+// re-open the student and re-classify them from the scraped note.
+internal sealed class CoCheckItem
+{
+    public OutputRecord Rec = null!;
+    public StudentRecord Nav = null!;
+    public string RawGpa = "";
+    public string Country = "";
+    public string Institution = "";
+    public string Qualification = "";
+    public string ReportClass = "??";   // classification derived from the bulk report (pre-scrape)
+}
+
 public partial class AdMergerView : UserControl
 {
     private readonly ICsvService _csvService;
@@ -382,11 +395,17 @@ public partial class AdMergerView : UserControl
             LogStatus("Report downloaded. Running data merge...");
             _statusLabel.Text = "Merging data...";
 
+            // Shared across phases: the merged output and the co-check work list.
+            var outputRecords = new List<OutputRecord>();
+            var cocheck = new List<CoCheckItem>();
+            int inTrayCount = 0;
+
             // Phase 2 — run the merge on a background thread
             await Task.Run(async () =>
             {
                 var inTrayRecords = _csvService.LoadInTrayRecords(inTrayPath);
                 var appRecords    = _csvService.LoadApplicationRecords(downloadedReportPath);
+                inTrayCount = inTrayRecords.Count;
 
                 // Diagnostics — reveals whether the report downloaded/parsed and why matches fail.
                 LogStatus($"Loaded {inTrayRecords.Count} in-tray record(s); {appRecords.Count} application record(s) from report.");
@@ -408,7 +427,6 @@ public partial class AdMergerView : UserControl
                     _footerStatus.Text = $"0/{inTrayRecords.Count} Processed";
                 });
 
-                var outputRecords = new List<OutputRecord>();
                 int current = 0;
 
                 foreach (var inTray in inTrayRecords)
@@ -423,9 +441,9 @@ public partial class AdMergerView : UserControl
                     {
                         classification = _gradeService.DetermineUKClassification(
                             app.OverallGradeGPA ?? "", app.EquivalencyNote ?? "",
-                            app.CountryOfStudy ?? "", app.QualificationName ?? "");
+                            app.CountryOfStudy ?? "", app.QualificationName ?? "", app.InstitutionName ?? "");
 
-                        outputRecords.Add(new OutputRecord {
+                        var rec = new OutputRecord {
                             ReceivedDate    = DateFormatter.FormatDate(inTray.ReceivedOn ?? ""),
                             DueDate         = DateFormatter.CalculateDueDate(inTray.ReceivedOn ?? ""),
                             StudentNo       = inTray.StudentNo,
@@ -447,6 +465,16 @@ public partial class AdMergerView : UserControl
                             DateOfBirth     = DateFormatter.FormatDate(app.DateOfBirth ?? ""),
                             Email           = app.Email,
                             Paid            = app.Paid
+                        };
+                        outputRecords.Add(rec);
+                        cocheck.Add(new CoCheckItem {
+                            Rec          = rec,
+                            Nav          = new StudentRecord { StudentNo = inTray.StudentNo, Programme = app.Programme ?? "", Forename = app.Forename ?? "", Surname = app.Surname ?? "" },
+                            RawGpa       = app.OverallGradeGPA ?? "",
+                            Country      = app.CountryOfStudy ?? "",
+                            Institution  = app.InstitutionName ?? "",
+                            Qualification = app.QualificationName ?? "",
+                            ReportClass  = classification
                         });
                     }
 
@@ -457,54 +485,109 @@ public partial class AdMergerView : UserControl
                         _footerStatus.Text = $"{current}/{inTrayRecords.Count} Processed";
                     });
                 }
+            }, token);
 
-                var outputPaths = _csvService.GenerateOutputFiles(outputRecords, _outputFolderPath, outputSettings);
+            if (token.IsCancellationRequested) return;
 
-                if (!token.IsCancellationRequested)
+            // Phase 2.5 — Common Notes co-check. Visit every matched student's Portico Overview
+            // page, scrape the yellow COMMON NOTES box, and treat it as authoritative: fill blanks
+            // and flag any disagreement with the bulk report. Runs on the async context (not inside
+            // Task.Run) so Playwright calls stay single-threaded.
+            if (porticoService != null && porticoService.IsBrowserAlive && cocheck.Count > 0)
+            {
+                LogStatus($"Co-checking {cocheck.Count} record(s) against Portico Common Notes...");
+                _statusLabel.Text = "Co-checking Common Notes...";
+
+                int done = 0, recovered = 0, mismatches = 0, scrapedOk = 0;
+                foreach (var ci in cocheck)
                 {
-                    await Dispatcher.UIThread.InvokeAsync(async () =>
+                    if (token.IsCancellationRequested) break;
+                    if (!porticoService.IsBrowserAlive) { LogStatus("Browser unavailable — stopping co-check early."); break; }
+
+                    string scraped = await porticoService.ScrapeCommonNotesAsync(ci.Nav);
+                    done++;
+
+                    if (!string.IsNullOrWhiteSpace(scraped))
                     {
-                        // Nothing matched → nothing written. DO NOT delete the user's source file;
-                        // keep the report so we can inspect its columns.
-                        if (outputRecords.Count == 0 || outputPaths.Count == 0)
+                        scrapedOk++;
+                        string scrapedClass = _gradeService.DetermineUKClassification(
+                            ci.RawGpa, scraped, ci.Country, ci.Qualification, ci.Institution);
+
+                        // Scraped note is authoritative — it comes straight from the assessor.
+                        ci.Rec.EquivalencyNote = scraped;
+                        ci.Rec.OverallGradeGPA = _gradeService.GetPreferredGradeDisplay(ci.RawGpa, scraped);
+                        ci.Rec.UKGrade = scrapedClass;
+
+                        bool reportHadGrade = ci.ReportClass != "??" && !string.IsNullOrEmpty(ci.ReportClass);
+                        if (reportHadGrade && scrapedClass != "??" && scrapedClass != ci.ReportClass)
                         {
-                            string debugCopy = Path.Combine(_outputFolderPath, $"UNMATCHED_DeptReport_{DateTime.Now:HHmmss}.csv");
-                            try { File.Copy(downloadedReportPath!, debugCopy, overwrite: true); } catch { }
-                            LogStatus($"No records matched — in-tray file kept. Report copied to: {debugCopy}");
-                            await ShowMessageBoxAsync("No matches found",
-                                $"The report downloaded, but 0 of {inTrayRecords.Count} applicant(s) matched by student number, " +
-                                $"so no Excel file was produced.\n\nYour in-tray file was NOT deleted.\n\n" +
-                                $"The downloaded report was saved here so we can check its columns:\n{debugCopy}");
-                            return;
+                            mismatches++;
+                            ci.Rec.Comment = $"⚠ report {ci.ReportClass} vs notes {scrapedClass}";
+                            LogStatus($"[Co-check] MISMATCH {ci.Nav.StudentNo}: report={ci.ReportClass} vs notes={scrapedClass}");
                         }
+                        else if (!reportHadGrade && scrapedClass != "??")
+                        {
+                            recovered++;
+                            ci.Rec.Comment = $"grade from Portico notes ({scrapedClass})";
+                        }
+                    }
 
-                        PlayConfirmationSound();
-
-                        // Phase 3 — delete downloaded report and in-tray file
-                        LogStatus("Cleaning up source files...");
-                        TryDeleteFile(downloadedReportPath);
-                        TryDeleteFile(inTrayPath);
-                        _inTrayFilePath = string.Empty;
-                        _inTrayFileLabel.Text = "No file selected";
-                        LogStatus("Cleanup done.");
-
-                        int countFirst = outputRecords.Count(r => r.UKGrade == "1.0");
-                        int countUpper = outputRecords.Count(r => r.UKGrade == "2.1");
-                        int countLower = outputRecords.Count(r => r.UKGrade == "2.2");
-                        int countThird = outputRecords.Count(r => r.UKGrade == "3.0");
-                        int countOther = outputRecords.Count - (countFirst + countUpper + countLower + countThird);
-
-                        string summaryList = $"{countFirst}\t(First Class)\n{countUpper}\t(Upper Second)\n{countLower}\t(Lower Second)";
-                        if (countThird > 0) summaryList += $"\n{countThird}\t(Third Class)";
-                        if (countOther > 0) summaryList += $"\n{countOther}\t(Other / Ungraded)";
-
-                        var savedNames = string.Join("\n", outputPaths.Select(Path.GetFileName));
-                        await ShowMessageBoxAsync("Success",
-                            $"Processing complete! {outputRecords.Count} record(s) matched.\n\n{summaryList}\n\n" +
-                            $"Saved to {_outputFolderPath}:\n{savedNames}");
+                    string sn = ci.Nav.StudentNo, grade = ci.Rec.UKGrade ?? "??";
+                    bool flagged = ci.Rec.Comment?.StartsWith("⚠") == true;
+                    await Dispatcher.UIThread.InvokeAsync(() => {
+                        var item = ProcessingItems.FirstOrDefault(p => p.StudentNo == sn);
+                        if (item != null) { item.UkGrade = grade; if (flagged) item.Status = "⚠️ Check notes"; }
+                        _footerStatus.Text = $"Co-check {done}/{cocheck.Count}";
                     });
                 }
-            }, token);
+
+                LogStatus($"Co-check complete: scraped {scrapedOk}/{done}, {recovered} grade(s) recovered, {mismatches} mismatch(es) flagged.");
+            }
+
+            if (token.IsCancellationRequested) return;
+
+            // Phase 3 — write output, clean up source files, report results
+            var outputPaths = await Task.Run(() => _csvService.GenerateOutputFiles(outputRecords, _outputFolderPath, outputSettings));
+
+            // Nothing matched → nothing written. DO NOT delete the user's source file;
+            // keep the report so we can inspect its columns.
+            if (outputRecords.Count == 0 || outputPaths.Count == 0)
+            {
+                string debugCopy = Path.Combine(_outputFolderPath, $"UNMATCHED_DeptReport_{DateTime.Now:HHmmss}.csv");
+                try { File.Copy(downloadedReportPath!, debugCopy, overwrite: true); } catch { }
+                LogStatus($"No records matched — in-tray file kept. Report copied to: {debugCopy}");
+                await ShowMessageBoxAsync("No matches found",
+                    $"The report downloaded, but 0 of {inTrayCount} applicant(s) matched by student number, " +
+                    $"so no Excel file was produced.\n\nYour in-tray file was NOT deleted.\n\n" +
+                    $"The downloaded report was saved here so we can check its columns:\n{debugCopy}");
+                return;
+            }
+
+            PlayConfirmationSound();
+
+            LogStatus("Cleaning up source files...");
+            TryDeleteFile(downloadedReportPath);
+            TryDeleteFile(inTrayPath);
+            _inTrayFilePath = string.Empty;
+            _inTrayFileLabel.Text = "No file selected";
+            LogStatus("Cleanup done.");
+
+            int countFirst = outputRecords.Count(r => r.UKGrade == "1.0");
+            int countUpper = outputRecords.Count(r => r.UKGrade == "2.1");
+            int countLower = outputRecords.Count(r => r.UKGrade == "2.2");
+            int countThird = outputRecords.Count(r => r.UKGrade == "3.0");
+            int countOther = outputRecords.Count - (countFirst + countUpper + countLower + countThird);
+            int countFlagged = outputRecords.Count(r => r.Comment?.StartsWith("⚠") == true);
+
+            string summaryList = $"{countFirst}\t(First Class)\n{countUpper}\t(Upper Second)\n{countLower}\t(Lower Second)";
+            if (countThird > 0) summaryList += $"\n{countThird}\t(Third Class)";
+            if (countOther > 0) summaryList += $"\n{countOther}\t(Other / Ungraded)";
+            if (countFlagged > 0) summaryList += $"\n\n⚠ {countFlagged} record(s) where the report and Portico notes disagree — see the Comment column.";
+
+            var savedNames = string.Join("\n", outputPaths.Select(Path.GetFileName));
+            await ShowMessageBoxAsync("Success",
+                $"Processing complete! {outputRecords.Count} record(s) matched.\n\n{summaryList}\n\n" +
+                $"Saved to {_outputFolderPath}:\n{savedNames}");
         }
         catch (Exception ex) { LogStatus($"Error: {ex.Message}"); }
         finally
