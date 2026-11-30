@@ -177,26 +177,103 @@ public class PorticoAutomationService : IPorticoAutomationService
     {
         if (_page == null) throw new InvalidOperationException("Service not initialised.");
         
+        // First attempt: click through the nav (UCLSelect → Search) from wherever we are.
+        await TryClickUclSelectAndSearchAsync();
+        if (await IsOnSearchFormAsync())
+        {
+            LogStatus("Ready to search.");
+            return true;
+        }
+
+        // The page was in an unexpected state (e.g. a half-finished record after a failed merge),
+        // so the nav links weren't where expected. Hard-reset to the Portico entry URL — when
+        // signed in it redirects to My Portico home — then retry the nav. This stops one stuck
+        // student from cascading into "Could not find search input field" for every student after.
+        LogStatus("Search form not found — hard-resetting to Portico home...");
+        try
+        {
+            await _page.GotoAsync(_config?.PorticoUrl ?? "https://evision.ucl.ac.uk/urd/sits.urd/run/siw_lgn",
+                new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle, Timeout = 60000 });
+            // Wait for the signed-in home to actually render (mirrors LoginAsync) before clicking
+            // the nav — the entry URL can redirect through an interstitial that arrives late.
+            try { await _page.WaitForSelectorAsync("text=My Portico", new PageWaitForSelectorOptions { Timeout = 15000 }); }
+            catch { LogStatus("Hard reset: 'My Portico' home did not appear within 15s."); }
+            await Task.Delay(800);
+        }
+        catch (Exception ex) { LogStatus($"Hard-reset navigation issue: {ex.Message}"); }
+
+        await TryClickUclSelectAndSearchAsync();
+        if (await IsOnSearchFormAsync())
+        {
+            LogStatus("Ready to search (after reset).");
+            return true;
+        }
+
+        LogStatus("WARNING: Could not reach the search form even after a reset.");
+        await LogPageStateAsync("reset-diag");
+        return false;
+    }
+
+    // Dumps the current URL and the visible nav/link labels — used when recovery can't find the
+    // search form, so we can see what page Portico actually landed us on.
+    private async Task LogPageStateAsync(string tag)
+    {
+        if (_page == null) return;
+        try
+        {
+            LogStatus($"[{tag}] URL: {_page.Url}");
+            var links = await _page.EvaluateAsync<string>(
+                @"() => Array.from(document.querySelectorAll('a'))
+                        .map(a => (a.innerText || '').replace(/\s+/g, ' ').trim())
+                        .filter(t => t && t.length > 0 && t.length < 32)
+                        .slice(0, 30).join(' | ')");
+            LogStatus($"[{tag}] Links: {links}");
+            var banner = await _page.EvaluateAsync<string>(
+                @"() => { const b = (document.body ? document.body.innerText : '').replace(/\s+/g,' ').trim();
+                         const m = b.match(/offline[\s\S]{0,160}/i); return m ? m[0] : ''; }");
+            if (!string.IsNullOrWhiteSpace(banner)) LogStatus($"[{tag}] Notice: {banner}");
+        }
+        catch { /* diagnostics are best-effort */ }
+    }
+
+    // Clicks UCLSelect then the Search tab, if each is present. Guarded so it never throws on a
+    // page that lacks them; callers verify success via IsOnSearchFormAsync.
+    private async Task TryClickUclSelectAndSearchAsync()
+    {
+        if (_page == null) return;
+
         LogStatus("Navigating to UCLSelect...");
         var uclSelectLink = _page.Locator("text=UCLSelect").First;
-        if (await uclSelectLink.IsVisibleAsync()) 
+        if (await uclSelectLink.IsVisibleAsync())
         {
             await uclSelectLink.ClickAsync();
             await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
         }
 
         LogStatus("Clicking Search tab...");
-        // Exact "Search" only — a substring match also hits "Research Student Management" in the
-        // left nav (present on report/record pages), which would land us on the wrong page.
+        // Whole-word "Search" only — a substring match also hits "Research Student Management" in
+        // the left nav (present on report/record pages), which would land us on the wrong page.
         var searchTab = _page.Locator("a").Filter(new() { HasTextRegex = new Regex(@"\bSearch\b", RegexOptions.IgnoreCase) }).First;
         if (await searchTab.IsVisibleAsync())
         {
             await searchTab.ClickAsync();
             await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
         }
-        
-        LogStatus("Ready to search.");
-        return true;
+    }
+
+    // True when the UCLSelect search form is actually on screen (the "Student Number" option or
+    // the Search button is visible), so callers can tell a real landing from a silent miss.
+    private async Task<bool> IsOnSearchFormAsync()
+    {
+        if (_page == null) return false;
+        try
+        {
+            var studentNumberOption = _page.Locator("text=Student Number").First;
+            if (await studentNumberOption.IsVisibleAsync()) return true;
+            var searchBtn = _page.Locator("input[value='Search']").First;
+            return await searchBtn.IsVisibleAsync();
+        }
+        catch { return false; }
     }
 
     public async Task ProcessStudentAcceptAsync(StudentRecord student)
@@ -916,9 +993,9 @@ public class PorticoAutomationService : IPorticoAutomationService
             await Task.Delay(500);
             LogStatus("[Step 7] Exited record.");
 
-            // Step 8: Click "Search" to go back
+            // Step 8: Click "Search" to go back (whole-word match, never "Research Student Management")
             LogStatus("[Step 8] Returning to search screen...");
-            var searchNav = _page.Locator("a").Filter(new() { HasText = "Search" }).First;
+            var searchNav = _page.Locator("a").Filter(new() { HasTextRegex = new System.Text.RegularExpressions.Regex(@"\bSearch\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) }).First;
             await searchNav.ClickAsync();
             await _page.WaitForLoadStateAsync(LoadState.NetworkIdle, new PageWaitForLoadStateOptions { Timeout = 30000 });
             await Task.Delay(500);

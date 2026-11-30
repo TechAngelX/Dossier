@@ -317,6 +317,8 @@ public partial class ProcessingWindow : Window
             CancelButton.IsVisible = false;
             CloseButton.IsVisible = true;
             OutputFailedButton.IsVisible = failedCount > 0;
+
+            Dossier.Utilities.CompletionSound.Play();
         });
     }
     

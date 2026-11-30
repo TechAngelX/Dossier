@@ -143,9 +143,6 @@ public partial class AdMergerView : UserControl
     private TextBox _statusLog = null!;
     private Button _clearLogButton = null!;
 
-    [DllImport("winmm.dll")]
-    private static extern long mciSendString(string strCommand, StringBuilder? strReturn, int iReturnLength, IntPtr hwndCallback);
-
     public AdMergerView()
     {
         InitializeComponent();
@@ -665,34 +662,7 @@ public partial class AdMergerView : UserControl
         card.BorderThickness = new Thickness(active ? 2 : 1);
     }
 
-    private void PlayConfirmationSound()
-    {
-        try
-        {
-            string soundPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audio", "confirmed.mp3");
-            if (!File.Exists(soundPath))
-            {
-                string devPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "audio", "confirmed.mp3");
-                if (File.Exists(devPath)) soundPath = devPath;
-            }
-
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
-                if (File.Exists(soundPath))
-                    Process.Start(new ProcessStartInfo { FileName = "afplay", Arguments = $"\"{soundPath}\"", CreateNoWindow = true, UseShellExecute = false });
-            }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                if (File.Exists(soundPath))
-                {
-                    string fullPath = Path.GetFullPath(soundPath);
-                    mciSendString($"open \"{fullPath}\" type mpegvideo alias confirm", null, 0, IntPtr.Zero);
-                    mciSendString("play confirm from 0", null, 0, IntPtr.Zero);
-                }
-            }
-        }
-        catch (Exception ex) { Debug.WriteLine($"Audio error: {ex.Message}"); }
-    }
+    private void PlayConfirmationSound() => Dossier.Utilities.CompletionSound.Play();
 
     private void LogStatus(string message) =>
         Dispatcher.UIThread.Post(() => _statusLog.Text += $"[{DateTime.Now:HH:mm:ss}] {message}\n");
