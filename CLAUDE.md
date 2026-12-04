@@ -140,6 +140,5 @@ Activated at the start of processing, released automatically via `IDisposable` w
 
 ## Style Notes
 
-- UI uses glassmorphic design: acrylic blur, soft shadows, rounded corners, colour-coded status indicators
-- ProcessingWindow footer shows live progress counter with elapsed timer
-- Keep the README professional — the project is shown to hiring managers
+- UI uses a glassmorphic design: acrylic blur, soft shadows, rounded corners, colour-coded status indicators
+- ProcessingWindow footer shows a live progress counter with elapsed timer
