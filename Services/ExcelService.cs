@@ -97,7 +97,8 @@ public class ExcelService : IExcelService
             if (ukGradeCol == -1 && (header == "ukgrade" || header == "uk grade" || header == "uk_grade"))
                 ukGradeCol = col;
             if (qualityRankCol == -1 && (header == "applicationqualityrank" || header == "application quality rank"
-                || header == "at note (ranking)" || header == "atnote(ranking)" || header == "at note ranking" || header == "ranking"))
+                || header == "at note (ranking)" || header == "atnote(ranking)" || header == "at note ranking"
+                || header == "at ranking" || header == "atranking" || header == "ranking"))
                 qualityRankCol = col;
 
             // PAT tab: the tutor code to assign. Matches the PIVOT column (e.g. "2026-27 PAT (PIVOT)").
@@ -145,9 +146,11 @@ public class ExcelService : IExcelService
             if (batchCol == -1 && header.Contains("batch")) batchCol = col;
             if (feeStatusCol == -1 && header.Contains("fee") && header.Contains("status")) feeStatusCol = col;
             if (ukGradeCol == -1 && header.Contains("uk") && header.Contains("grade")) ukGradeCol = col;
-            if (qualityRankCol == -1 && header.Contains("rank")) qualityRankCol = col;
+            // Never match "THERanking" (the institution's Times Higher Education ranking) — the
+            // application quality rank lives in "AT Ranking" / "AT Note (Ranking)".
+            if (qualityRankCol == -1 && header.Contains("rank") && !header.Contains("theranking")) qualityRankCol = col;
         }
-        
+
         Console.WriteLine($"=== Detected Columns ===");
         Console.WriteLine($"  StudentNo column: {studentNoCol}");
         Console.WriteLine($"  Decision column: {decisionCol}");
@@ -313,7 +316,8 @@ public class ExcelService : IExcelService
             if (ukGradeCol == -1 && (header == "ukgrade" || header == "uk grade" || header == "uk_grade"))
                 ukGradeCol = col;
             if (qualityRankCol == -1 && (header == "applicationqualityrank" || header == "application quality rank"
-                || header == "at note (ranking)" || header == "atnote(ranking)" || header == "at note ranking" || header == "ranking"))
+                || header == "at note (ranking)" || header == "atnote(ranking)" || header == "at note ranking"
+                || header == "at ranking" || header == "atranking" || header == "ranking"))
                 qualityRankCol = col;
 
             // PAT tab: the tutor code to assign. Matches the PIVOT column (e.g. "2026-27 PAT (PIVOT)").
@@ -362,7 +366,9 @@ public class ExcelService : IExcelService
             if (batchCol == -1 && header.Contains("batch")) batchCol = col;
             if (feeStatusCol == -1 && header.Contains("fee") && header.Contains("status")) feeStatusCol = col;
             if (ukGradeCol == -1 && header.Contains("uk") && header.Contains("grade")) ukGradeCol = col;
-            if (qualityRankCol == -1 && header.Contains("rank")) qualityRankCol = col;
+            // Never match "THERanking" (the institution's Times Higher Education ranking) — the
+            // application quality rank lives in "AT Ranking" / "AT Note (Ranking)".
+            if (qualityRankCol == -1 && header.Contains("rank") && !header.Contains("theranking")) qualityRankCol = col;
         }
 
         // Detect the Portico programme-code column by value shape (e.g. "TMSCOMSDDI19").
